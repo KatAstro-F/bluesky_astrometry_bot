@@ -130,7 +130,9 @@ BETTER_NAMES = {
     "NGC 884": "Double Cluster", "NGC 2024": "Flame Nebula", "NGC 2070": "Tarantula Nebula", "NGC 2359": "Thor's Helmet",
     "NGC 2361": "Thor's Helmet", "NGC 7380": "Wizard Nebula", "IC 63": "Ghost of Cassiopeia", "IC 342": "Hidden Galaxy",
     "IC 434": "Horsehead Nebula region", "IC 443": "Jellyfish Nebula", "IC 1318": "Sadr Region",
-    "IC 4592": "Blue Horsehead Nebula",
+    "IC 4592": "Blue Horsehead Nebula", "M 11": "Wild Duck Cluster", "M 13": "Hercules Cluster",
+    "M 24": "Sagittarius Star Cloud", "M 76": "Little Dumbbell Nebula", "NGC 2237": "Rosette Nebula",
+    "NGC 2246": "Rosette Nebula", "NGC 40": "Bow-Tie Nebula", "NGC 1909": "Witch Head Nebula",
 }
 # Images of a famous target which only has a neighbour in the catalogues: (title, designation and type)
 SUBJECTS = {"vdB 142": ("Elephant's Trunk Nebula", "IC 1396A · Dark globule")}
@@ -364,6 +366,18 @@ class Labels:
         self.taken.append(best[1])
         return best[1]
 
+    def place_on_edge(self, w, h, force=False):
+        """The box of a label along the top or the bottom."""
+        gap = h * 0.5
+        boxes = [(left, top, left + w, top + h) for top in (gap, self.height - gap - h)
+                 for left in (gap + (self.width - 2 * gap - w) * i / 4 for i in (2, 1, 3, 0, 4))]
+        costs = [(sum(overlaps(box, t) for t in self.taken) / (w * h) + rank * 0.004, box) for rank, box in enumerate(boxes)]
+        cost, box = min(costs)
+        if cost > 0.12 and not force:
+            return None
+        self.taken.append(box)
+        return box
+
 
 # ---------------------------------------------------------------- 1. annotated photo
 
@@ -384,6 +398,23 @@ def ellipse_points(solution, obj, factor):
             return []
         points.append((point[0] * factor, point[1] * factor))
     return points
+
+
+def dashes(points, length):
+    """An outline cut in dashes of the same length."""
+    parts, part, room, on = [], [points[0]] if points else [], length, True
+    for a, b in zip(points, points[1:]):
+        total = math.hypot(b[0] - a[0], b[1] - a[1])
+        done = 0
+        while total - done > room:
+            done += room
+            p = a[0] + (b[0] - a[0]) * done / total, a[1] + (b[1] - a[1]) * done / total
+            if on:
+                parts.append(part + [p])
+            part, room, on = [p], length, not on
+        room -= total - done
+        part.append(b)
+    return parts + ([part] if on and len(part) > 1 else [])
 
 
 def tangled(rings, main, allowed=1):
@@ -474,7 +505,9 @@ def draw_axes(page, box, to_sky, size):
                 t = (k * step - a[axis]) / ((b[axis] - a[axis]) or 1)
                 x, y = left + a[0] + (b[0] - a[0]) * t, top + a[1] + (b[1] - a[1]) * t
                 tick = size * 0.5
-                dx, dy = {"bottom": (0, -tick), "top": (0, tick), "left": (tick, 0), "right": (-tick, 0)}[name]
+                inwards = {"bottom": (0, -1), "top": (0, 1), "left": (1, 0), "right": (-1, 0)}[name]
+                dx, dy = along(to_sky, x - left, y - top, inwards, axis - 2)
+                dx, dy = dx * tick, dy * tick
                 d.line((x, y, x + dx, y + dy), fill=PAPER, width=2)   # inwards, over the dark sky
                 text = tick_text(k * step, step, axis == 2)
                 half = f.getlength(text) / 2
@@ -493,6 +526,23 @@ def draw_axes(page, box, to_sky, size):
                 d.text(((left + right) / 2, bottom + small + size * 1.4), label, font=f, fill=INK, anchor="mt")
             else:
                 vertical(page, left - small - size * 1.4, (top + bottom) / 2, label, f)
+
+
+def along(to_sky, x, y, inwards, axis):
+    """The direction of the line of constant right ascension (axis 0) or declination (1), towards the inside."""
+    x, y = x + inwards[0] * 3, y + inwards[1] * 3
+    here, right, down = to_sky(x, y), to_sky(x + 1, y), to_sky(x, y + 1)
+    if not (here and right and down):
+        return inwards
+    gx, gy = ((p[axis] - here[axis] + 180) % 360 - 180 for p in (right, down))
+    n = math.hypot(gx, gy)
+    if not n:
+        return inwards
+    dx, dy = -gy / n, gx / n
+    side = dx * inwards[0] + dy * inwards[1]
+    if abs(side) < 0.4:   # nearly along the border
+        return inwards
+    return (dx, dy) if side > 0 else (-dx, -dy)
 
 
 def vertical(page, right, y, value, f):
@@ -538,10 +588,12 @@ def annotated(scene, photo, path):
     if size != image.size:
         image = image.resize(size, Image.LANCZOS)
     width, height = size
-    unit = 21
+    # A phone shows the page about 390 points wide, whatever its size in pixels: texts of 8 points there
+    zoom = max(1, width / 1210)
+    unit = 21 * zoom
     ss = 2
     layer = Image.new("RGBA", (width * ss, height * ss), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
+    d = ImageDraw.Draw(layer)   # replaces the pixels: drawing with a transparent color erases
     thin = 3 * ss
 
     def polyline(points, color, w=thin, shadow=True):
@@ -575,14 +627,36 @@ def annotated(scene, photo, path):
             continue
         if solution.reach >= 15 and not (obj.messier or obj.common_name):
             continue
+        # Faint stars of the NGC and IC, and the components of multiple galaxies
+        if (kind(obj) == "Star" and "star" in obj.type or " NED" in obj.name) and obj is not scene.main:
+            continue
         chosen.append((obj, point))
+
+    def radius_of(obj, point):
+        return max((math.hypot(px - point[0] * factor, py - point[1] * factor)
+                    for px, py in ellipse_points(solution, obj, factor)), default=0)
+
+    # A cluster and its nebula, under the same name: one mark, with both designations
+    largest = 0.75 * math.hypot(width, height)   # no ring beyond
+    subject = scene.main.name if scene.main else None
+    named = {o.name: " / ".join(filter(None, (o.name, common_name(o)))) for o, _ in chosen}
+    for i, (a, pa) in enumerate(list(chosen)):
+        for b, pb in chosen[i + 1:]:
+            if "Galaxy" not in (kind(a), kind(b)) and common_name(a) and common_name(a) == common_name(b) and (a, pa) in chosen and (b, pb) in chosen:
+                ra, rb = radius_of(a, pa), radius_of(b, pb)
+                if math.hypot(pa[0] - pb[0], pa[1] - pb[1]) * factor < max(ra, rb):
+                    kept, gone = ((b, pb), (a, pa)) if ra >= largest > rb or rb > ra and rb < largest else ((a, pa), (b, pb))
+                    named[kept[0].name] = f"{a.name} / {b.name} / {common_name(a)}"
+                    if subject == gone[0].name:
+                        subject = kept[0].name
+                    chosen.remove(gone)
     rings = {}
     for obj, point in chosen:
         x, y = point[0] * factor, point[1] * factor
         radius = max((math.hypot(px - x, py - y) for px, py in ellipse_points(solution, obj, factor)), default=0)
-        if unit * 3 < radius < 0.75 * math.hypot(width, height):
+        if unit * 3 < radius < largest:
             rings[obj.name] = (x, y, radius)
-    dots = tangled(rings, scene.main and scene.main.name)
+    dots = tangled(rings, subject)
     obstacles, borders, private = [], {}, {}
     for obj, point in reversed(chosen):
         x, y = point[0] * factor, point[1] * factor
@@ -600,34 +674,36 @@ def annotated(scene, photo, path):
             shapes.append((outline, GREEN + (255,), thin))
             near = unit * 2.6   # the labels of the other objects stay away, or they would seem to name this one
             private[obj.name] = (x - near, y - near, x + near, y + near)
-        elif radius < 0.75 * math.hypot(width, height):
+        elif radius < largest:
             if obj.designation.startswith(("LBN", "LDN")):   # dashed: their positions and sizes are rough
-                dash = [outline[i:i + 2] for i in range(0, len(outline) - 1, 2)]
-                shapes += [(part, GREEN + (255,), thin) for part in dash]
+                shapes += [(part, GREEN + (255,), thin) for part in dashes(outline, unit * 0.8)]
             else:
                 shapes.append((outline, GREEN + (255,), thin))
-        name = common_name(obj)
-        value = f"{obj.name} / {name}" if name else obj.name
-        texts.insert(0, (x, y, radius, value, unit * 1.35, obj.name, shapes))
+        texts.insert(0, (x, y, radius, named[obj.name], unit * 1.35, obj.name, shapes))
         borders[obj.name] = outline
+        if radius >= largest:
+            continue
         if radius < unit * 3:
             obstacles += [(x - radius, y - radius, x + radius, y + radius)] * 3   # never hidden by a label
         else:   # labels avoid the lines, and the core of the objects
             t = unit * 0.3
             obstacles += [(px - t, py - t, px + t, py + t) for px, py in outline]
-            core = min(radius * 0.35, unit * 5)
-            obstacles.append((x - core, y - core, x + core, y + core))
+            if radius < 0.35 * min(width, height):   # in a larger one, other objects have to be named
+                core = min(radius * 0.35, unit * 5)
+                obstacles.append((x - core, y - core, x + core, y + core))
 
     # Stars: the ones with a name, then HD numbers when there's little else to show
-    picked = [(s, p, star_name(s)) for s, p in scene.named_stars if s[4]][:6]
-    if len(picked) < 5:
-        picked += [(s, p, star_name(s)) for s, p in scene.named_stars if not s[4]][:5 - len(picked)]
+    picked = [(s, p, star_name(s)) for s, p in scene.named_stars if s[4]][:4]
+    if len(picked) < 3:
+        picked += [(s, p, star_name(s)) for s, p in scene.named_stars if not s[4]][:3 - len(picked)]
     if len(picked) + len(chosen) < 4:
         picked += [(s, p, f"HD {s[8]}") for s, p in scene.stars if s[8] and not star_name(s)][:4 - len(picked) - len(chosen)]
     marked = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in private.values()]   # no cross over these marks
     for star, point, name in picked:
         x, y = point[0] * factor, point[1] * factor
         r = unit * 0.62
+        if not (unit * 3 < x < width - unit * 3 and unit * 3 < y < height - unit * 3):
+            continue
         if any(math.hypot(x - mx, y - my) < unit * 2.6 for mx, my in marked):   # double stars are marked once
             continue
         marked.append((x, y))
@@ -636,19 +712,22 @@ def annotated(scene, photo, path):
         texts.append((x, y, r * 1.6, name, unit * 1.15, False, shapes))
         obstacles += [(x - r * 1.9, y - r * 1.9, x + r * 1.9, y + r * 1.9)] * 2
 
-    labels, placed = Labels(width, height, obstacles + list(private.values()) * 5), []
+    labels, placed, drawn = Labels(width, height, obstacles + list(private.values()) * 5), [], []
     for x, y, radius, value, points, wanted, shapes in texts:
         own = private.get(wanted)
         if own:
             labels.taken = [t for t in labels.taken if t is not own]
-        main = bool(wanted) and scene.main is not None and wanted == scene.main.name
+        main = bool(wanted) and wanted == subject
         border = borders.get(wanted, ()) if radius > unit * 2 else ()
         # No room for the common name: the designation alone may fit
         for text in dict.fromkeys((value, value.split(" / ")[0])):
             f = fit_font(text, points, width * 0.8, "Regular", smallest=unit)
             text = ellipsis(text, f, width * 0.8)
             w, h = text_size(text, f)
-            box = labels.place(x, y, radius, w, h, border=border, force=main)
+            if wanted and radius >= largest:   # it fills the photo: named along an edge, away from the other rings
+                box = labels.place_on_edge(w, h, force=main)
+            else:
+                box = labels.place(x, y, radius, w, h, border=border, force=main)
             if box:   # some space between two labels, or they would read as one
                 labels.taken.append((box[0] - unit, box[1] - unit * 0.8, box[2] + unit, box[3] + unit * 0.8))
                 break
@@ -656,8 +735,22 @@ def annotated(scene, photo, path):
             labels.taken += [own] * 5
         if box:   # a mark without its name would be a riddle: both are drawn, or none
             placed.append((box, text, f))
-            for shape in shapes:
-                polyline(*shape)
+            if shapes:
+                drawn.append((radius, x, y, borders.get(wanted, ()), shapes))
+    # The large rings first: they are interrupted around the small objects, and under the names
+    drawn.sort(key=lambda r: -r[0])
+    for i, (radius, x, y, border, shapes) in enumerate(drawn):
+        crossing = [r for r, _, _, points, _ in drawn[:i]
+                    if any(math.hypot(px - x, py - y) < radius * 1.3 for px, py in points)]
+        if crossing and min(crossing) > 2 * radius:
+            hole = [((x + (px - x) * 1.12) * ss, (y + (py - y) * 1.12) * ss) for px, py in border] \
+                or [((x + dx * radius * 1.2) * ss, (y + dy * radius * 1.2) * ss) for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1))]
+            d.polygon(hole, fill=(0, 0, 0, 0))
+        for shape in shapes:
+            polyline(*shape)
+    for box, _, _ in placed:
+        gap = unit * 0.25
+        d.rectangle([v * ss for v in (box[0] - gap, box[1], box[2] + gap, box[3])], fill=(0, 0, 0, 0))
     layer = layer.resize(size, Image.LANCZOS)
     image.paste(layer.convert("RGB"), (0, 0), layer.getchannel("A"))
     d = ImageDraw.Draw(image)
@@ -666,28 +759,32 @@ def annotated(scene, photo, path):
                stroke_width=3, stroke_fill=SKY)
 
     # The page: graduated axes, then a caption, the scale and the directions under the photo, which may be signed
-    left, top, side = 96, 24, 26
-    page_width = width + left + side
-    room = width - 400
-    size_text = 28
+    def z(value):
+        return round(value * zoom)
+
+    left, top, side = z(96), 24, 26
+    room = width - z(360)
+    size_text = z(28)
     bold, plain = font(size_text, "Bold"), font(size_text)
     head = wrap(f"{scene.title}. {scene.subtitle}.", bold, room)
+    dashed = any(len(shapes) > 4 for _, _, _, border, shapes in drawn if border)
     facts = wrap(f"Center RA {ra_text(solution.ra)}, Dec {dec_text(solution.dec)}. Field {angle_text(solution.field_width)} × "
-                 f"{angle_text(solution.field_height)}, {solution.scale:.2f}″/px. {solution.stars:,} stars matched.", plain, room)
-    y = top + height + 100
-    page = Image.new("RGB", (page_width, round(y + max(130, (len(head) + len(facts)) * size_text * 1.4 + 20))), PAPER)
+                 f"{angle_text(solution.field_height)}, {solution.scale:.2f}″/px. {solution.stars:,} stars matched."
+                 + (" Dashed: approximate outline." if dashed else ""), plain, room)
+    y = top + height + z(100)
+    page = Image.new("RGB", (width + left + side, round(y + max(z(130), (len(head) + len(facts)) * size_text * 1.4 + 20))), PAPER)
     page.paste(image, (left, top))
-    draw_axes(page, (left, top, left + width, top + height), lambda px, py: solution.to_sky(px / factor, py / factor), 24)
+    draw_axes(page, (left, top, left + width, top + height), lambda px, py: solution.to_sky(px / factor, py / factor), z(24))
     d = ImageDraw.Draw(page)
-    bar, value = scale_bar(solution, 210, factor)
-    x, f = left + width - 170 - bar, font(24)
-    d.line((x, y + 50, x + bar, y + 50), fill=INK, width=3)
+    bar, value = scale_bar(solution, z(170), factor)
+    x, f = left + width - z(160) - bar, font(z(24))
+    d.line((x, y + z(50), x + bar, y + z(50)), fill=INK, width=z(3))
     for end in (x, x + bar):
-        d.line((end, y + 42, end, y + 58), fill=INK, width=3)
-    d.text((x + bar / 2, y + 36), value, font=f, fill=INK, anchor="ms")
-    (cx, cy), arrows = compass(solution, left + width - 60, y + 46, 56)
+        d.line((end, y + z(42), end, y + z(58)), fill=INK, width=z(3))
+    d.text((x + bar / 2, y + z(36)), value, font=f, fill=INK, anchor="ms")
+    (cx, cy), arrows = compass(solution, left + width - z(60), y + z(46), z(56))
     for name, dx, dy in arrows:
-        d.line((cx, cy, cx + dx, cy + dy), fill=INK, width=3)
+        d.line((cx, cy, cx + dx, cy + dy), fill=INK, width=z(3))
         d.polygon([(cx + dx * 1.1, cy + dy * 1.1)] + [(cx + dx * 0.8 + side * dy * 0.12, cy + dy * 0.8 - side * dx * 0.12)
                                                       for side in (1, -1)], fill=INK)
         d.text((cx + dx * 1.42, cy + dy * 1.42), name, font=f, fill=INK, anchor="mm")
@@ -778,7 +875,7 @@ def outline(chart, solution):
     return points if all(points) else []
 
 
-CHART = 1376, 800   # the figure, in a page of 1500 x 1000
+CHART = 1370, 790   # the figure, in a page of 1500 x 1000
 
 
 def draw_chart(scene, photo, path, field, title, wide, least=0):
@@ -844,7 +941,7 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
     # Stars
     limit = 5.6 if field > 40 else 7.0 if field > 14 else 9.0 if field > 5 else 12
     faintest = limit + 0.5
-    named = []
+    named, dots = [], []
     for star in stars():
         if star[2] > limit:
             break
@@ -856,6 +953,7 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
             d.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), fill=PAPER)
             if star[4] and star[2] < (2.3 if field > 40 else 5):
                 named.append((p[0], p[1], r, star[4]))
+                dots.append((p[0] - r - 4 * ss, p[1] - r - 4 * ss, p[0] + r + 4 * ss, p[1] + r + 4 * ss))
 
     # The photo, where it is on the sky
     layer, at = warp_photo(chart, solution, photo)
@@ -876,25 +974,23 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
         box = (cx - r * 1.45, cy - r * 1.45, cx + r * 1.45, cy + r * 1.45)
 
     # Other objects around
-    shown, rings = [], []
-    for obj in [] if wide else around(solution, 0, field * 0.62):
-        p = chart.project(obj.ra, obj.dec)
-        r = max(9 * ss, (obj.major_arcmin or 0) / 120 / field * chart.width)
-        if chart.visible(p, -20) and not solution.contains(solution.to_pixel(obj.ra, obj.dec)) \
-                and r <= chart.width / 4 and len(shown) < 10:
-            shown.append((obj, p, r))
-            t = 5 * ss
-            rings += [(p[0] + r * math.cos(a) - t, p[1] + r * math.sin(a) - t, p[0] + r * math.cos(a) + t, p[1] + r * math.sin(a) + t)
-                      for a in (math.radians(b) for b in range(0, 360, 15))] if r > 20 * ss else [(p[0] - r, p[1] - r, p[0] + r, p[1] + r)]
-    labels = Labels(chart.width, chart.height, [box] + rings)
+    shown, rings = [] if wide else selection(chart, solution, ss), []
+    for _, p, r in shown:
+        t = 5 * ss
+        rings += [(p[0] + r * math.cos(a) - t, p[1] + r * math.sin(a) - t, p[0] + r * math.cos(a) + t, p[1] + r * math.sin(a) + t)
+                  for a in (math.radians(b) for b in range(0, 360, 15))] if r > 20 * ss else [(p[0] - r, p[1] - r, p[0] + r, p[1] + r)]
+    labels = Labels(chart.width, chart.height, [box] + rings + dots)
     texts = []
-    f = font(28 * ss)
+    f = font(36 * ss)
     value = scene.title
     w, h = text_size(value, f)
     texts.append((labels.place(cx, cy, (box[3] - box[1]) / 2, w, h) if wide else None, value, f, GREEN, h))
+    if texts[0][0]:   # some space around the title
+        a = texts[0][0]
+        labels.taken.append((a[0] - 20 * ss, a[1] - 14 * ss, a[2] + 20 * ss, a[3] + 14 * ss))
     if not wide:
         for obj, p, r in shown:
-            f = font(22 * ss)
+            f = font(31 * ss)
             value = " / ".join(filter(None, (obj.name, common_name(obj))))
             w, h = text_size(value, f)
             d.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), outline=PAPER, width=2 * ss)
@@ -914,14 +1010,15 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
                     w, h = text_size(value, f)
                     place = labels.place(*p, r, w, h)
             texts.append((place, value, f, PAPER, h))
-        if sum(t[0] is not None for t in texts[1:]) < least:
+        scene.nearby = [obj for (obj, _, _), t in zip(shown, texts[1:]) if t[0]]   # the same ones in the table
+        if len(scene.nearby) < least:
             return None
-    for x, y, r, value in named[:14]:
-        f = font(20 * ss)
+    for x, y, r, value in named[:9]:
+        f = font(27 * ss)
         w, h = text_size(value, f)
         texts.append((labels.place(x, y, r, w, h), value, f, NAMES, h))
     for x, y, value in names:
-        f = font(22 * ss)
+        f = font(29 * ss)
         w, h = text_size(value, f)
         texts.append((labels.place(x, y, 0, w, h), value, f, (150, 150, 150), h))
     for place, value, f, color, h in texts:
@@ -929,25 +1026,35 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
             d.text((place[0], place[1] + h / 2), value, font=f, fill=color, anchor="lm", stroke_width=2 * ss, stroke_fill=SKY)
 
     page = Image.new("RGB", (1500, 1000), PAPER)
-    left, top = 98, 88
+    left, top = 106, 88
     page.paste(image.resize((width, height), Image.LANCZOS), (left, top))
-    draw_axes(page, (left, top, left + width, top + height), lambda x, y: chart.unproject(x * ss, y * ss), 22)
+    draw_axes(page, (left, top, left + width, top + height), lambda x, y: chart.unproject(x * ss, y * ss), 29)
     d = ImageDraw.Draw(page)
     note = f"{angle_text(field)} wide, north up, east left"
-    d.text((left + width, 60), note, font=font(24), fill=INK, anchor="rs")
-    f = fit_font(title, 36, width - font(24).getlength(note) - 40, "Bold")
+    d.text((left + width, 60), note, font=font(29), fill=INK, anchor="rs")
+    f = fit_font(title, 40, width - font(29).getlength(note) - 40, "Bold")
     d.text((left, 60), title, font=f, fill=INK, anchor="ls")
     return save(page, path)
 
 
+def selection(chart, solution, ss=1):
+    """The famous objects to show on a chart around the photo: [(object, point, radius)]. Not those which would touch a
+    more famous one: their names would pile up."""
+    shown = []
+    for obj in around(solution, 0, chart.field * 0.62):
+        p = chart.project(obj.ra, obj.dec)
+        r = max(9 * ss, (obj.major_arcmin or 0) / 120 / chart.field * chart.width)
+        if chart.visible(p, -20 * ss) and r <= chart.width / 4 and not solution.contains(solution.to_pixel(obj.ra, obj.dec)) \
+                and all(math.hypot(p[0] - q[0], p[1] - q[1]) > max(r, s) + 22 * ss for _, q, s in shown):
+            shown.append((obj, p, r))
+            if len(shown) == 9:
+                break
+    return shown
+
+
 def targets(solution, field):
     """How many famous objects a chart of this width shows, out of the photo."""
-    chart = Chart(solution.ra, solution.dec, field, *CHART)
-    count = 0
-    for obj in around(solution, 0, field * 0.62):
-        p = chart.project(obj.ra, obj.dec)
-        count += chart.visible(p, -20) and not solution.contains(solution.to_pixel(obj.ra, obj.dec))
-    return count
+    return len(selection(Chart(solution.ra, solution.dec, field, *CHART), solution))
 
 
 def around(solution, nearest, farthest):
@@ -994,20 +1101,20 @@ def card(scene, photo, path):
     def rule(y, w=2, start=left, end=right):
         d.line((start, y, end, y), fill=INK, width=w)
 
-    text(left, 76, scene.title, 44, weight="Bold", room=right - left)
-    text(left, 120, scene.subtitle, 27, room=right - left)
-    rule(146, 4)
+    text(left, 64, scene.title, 46, weight="Bold", room=right - left)
+    text(left, 110, scene.subtitle, 32, room=right - left)
+    rule(130, 4)
     facts = [("Right ascension (J2000)", ra_text(solution.ra)), ("Declination (J2000)", dec_text(solution.dec)),
              ("Field of view", f"{angle_text(solution.field_width)} × {angle_text(solution.field_height)}"),
              ("Pixel scale", f"{solution.scale:.2f}″/px"), ("Stars matched", f"{solution.stars:,}"),
              ("Highest at midnight", best_season(solution.ra))]
     for i, (label, value) in enumerate(facts):
-        y = 194 + i * 50
-        text(left, y, label, 26, GREY)
-        text(800, y, value, 28, anchor="rs", room=360)
+        y = 176 + i * 47
+        text(left, y, label, 32, GREY)
+        text(840, y, value, 32, anchor="rs", room=340)
 
     # Field compared with the full Moon, 31' across
-    x0, y0, area_w, area_h = 880, 168, 560, 246
+    x0, y0, area_w, area_h = 890, 148, 550, 220
     fw, fh = solution.field_width, solution.field_height
     moon = 31 / 60
     times = fw * fh / (math.pi * moon ** 2 / 4)
@@ -1024,43 +1131,44 @@ def card(scene, photo, path):
         disk = moon_disk(max(4, round(2 * r)))
         image.paste(disk.convert("RGB"), (round(mx - r), round(my - r)), disk.getchannel("A"))
         d.ellipse((mx - r, my - r, mx + r, my + r), outline=GREY, width=1)
-    text(x0 + area_w / 2, 450, said, 24, GREY, anchor="ms", room=area_w)
+    text(x0 + area_w / 2, 411, said, 30, GREY, anchor="ms", room=area_w)
 
     # Objects and stars
     entries = [(o.name, common_name(o) or type_name(o), angle_text(o.major_arcmin / 60) if o.major_arcmin else "")
                for o, _ in scene.objects]
-    starred = [(star_name(s), f"star, magnitude {s[2] + 0.0:.1f}".replace("-0.0", "0.0").replace("-", "−"),
+    starred = [(star_name(s), f"star, mag. {s[2] + 0.0:.1f}".replace("-0.0", "0.0").replace("-", "−"),
                 f"≈{int(float(s[9])):,} ly" if s[9] else "") for s, _ in scene.named_stars[:max(4, 14 - len(entries))]]
     keep = 14 - min(len(starred), 4)
     more = max(0, len(entries) - keep)
     rows = entries[:keep] + starred[:14 - min(len(entries), keep)]
     inside = {o.name for o, _ in scene.objects}
-    # around() gives the most famous first: those are kept, then listed by distance
-    close = sorted([o for o in around(solution, solution.reach, solution.reach + 16) if o.name not in inside][:7],
-                   key=lambda o: separation(solution.ra, solution.dec, o.ra, o.dec)) if len(rows) <= 7 else []
+    near_ones = getattr(scene, "nearby", None) or [o for o in around(solution, 0, solution.reach + 16) if o.name not in inside
+                                                   and not solution.contains(solution.to_pixel(o.ra, o.dec))]
+    # The most famous come first: those are kept, then listed by distance
+    close = sorted(near_ones[:7], key=lambda o: separation(solution.ra, solution.dec, o.ra, o.dec)) if len(rows) <= 7 else []
     near = [(o.name, common_name(o) or type_name(o), angle_text(separation(solution.ra, solution.dec, o.ra, o.dec))) for o in close]
     columns = [("In this image", "Size", rows[:7])]
     if near:
         columns.append(("Nearby targets", "Distance", near))
     elif len(rows) > 7:
         columns.append(("In this image (continued)", "Size", rows[7:]))
-    rule(488, 4)
+    rule(436, 4)
     for i, (head, last, lines) in enumerate(columns):
         x, w = (left, 660) if i == 0 else (780, 660)
-        text(x, 530, head, 25, weight="Bold")
-        text(x + w, 530, last, 25, weight="Bold", anchor="rs")
+        text(x, 479, head, 31, weight="Bold")
+        text(x + w, 479, last, 31, weight="Bold", anchor="rs")
         for j, (name, what, size) in enumerate(lines):
-            y = 594 + j * 48
-            text(x, y, name, 25, room=185)
-            text(x + 200, y, what, 25, GREY, room=325)
-            text(x + w, y, size, 25, anchor="rs", room=125)
-    rule(550)
+            y = 543 + j * 56
+            text(x, y, name, 32, room=190)
+            text(x + 206, y, what, 32, GREY, room=330)
+            text(x + w, y, size, 32, anchor="rs", room=118)
+    rule(496)
     if not rows:
-        text(left, 594, "No catalogued deep sky object: only stars.", 25, room=660)
-    rule(912, 4)
+        text(left, 543, "No catalogued deep sky object: only stars.", 30, room=660)
+    rule(908, 4)
     if more:
-        text(left, 956, f"{more} more objects" + (" in the alt text" if more < 60 else ""), 22, GREY)
-    text(right, 956, "Astrometric solution: Asterion", 22, GREY, anchor="rs")
+        text(left, 958, f"{more} more objects" + (" in the alt text" if more < 60 else ""), 29, GREY)
+    text(right, 958, "Astrometric solution: Asterion", 29, GREY, anchor="rs")
     return save(image, path)
 
 
@@ -1114,9 +1222,13 @@ def render_all(solution, image_path, prefix):
                    f"Sky chart, north up: this photo in the constellation {scene.constellation}, among its neighbours."))
     if reach < 12:
         near = max(9.0, reach * 6)   # wide enough to show other targets
-        while near < 36 and (len(around(solution, reach, near * 0.3)) < 4 if near < 24 else targets(solution, near) < 4):
+        while near < 36 and targets(solution, near) < 5:
             near += 2
-        chart = draw_chart(scene, photo, f"{prefix}_near.jpg", near, f"Targets near {scene.title}", False, least=3)
+        first = next((o for o in around(solution, 0, near * 0.62)
+                      if not solution.contains(solution.to_pixel(o.ra, o.dec))), None)
+        if first and first not in [o for o, _, _ in selection(Chart(solution.ra, solution.dec, near, *CHART), solution)]:
+            near *= 1.2   # the most famous one is just out of the chart
+        chart = draw_chart(scene, photo, f"{prefix}_near.jpg", near, f"Targets near {scene.title if scene.main else 'this field'}", False, least=3)
         if chart:   # an almost empty chart would be of no use
             images.append((chart, f"Closer sky chart, {angle_text(near)} wide, with this photo at its place among the stars."))
     images.append((card(scene, photo, f"{prefix}_card.jpg"),

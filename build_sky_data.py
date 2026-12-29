@@ -1,15 +1,17 @@
 """
 Builds the compact sky data of ressources/sky from their sources. Only needed to update them.
-usage: python build_sky_data.py hygdata_v41.csv mw.json sky.json ugc.tsv rcw.tsv NGC.csv addendum.csv
+usage: python build_sky_data.py hygdata_v41.csv mw.json sky.json ugc.tsv pgc_ugc.tsv rcw.tsv NGC.csv addendum.csv
 """
 import csv
 import gzip
 import json
 import math
+import re
 import sys
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from local_solver import separation
 from sky_render import galactic
 
 OUT = "ressources/sky/"
@@ -81,9 +83,24 @@ def neighbours(sources):
     print(len(rows), "neighbours")
 
 
-def extras(ugc, rcw):
+def precise_positions(pgc):
+    """The positions of the UGC galaxies in the PGC: those of the UGC itself are wrong by up to a few arcminutes."""
+    positions = {}
+    with open(pgc, encoding="utf-8") as f:
+        for line in f:
+            r = line.rstrip("\n").split("\t")
+            if len(r) == 4 and r[0][:1].isdigit():
+                h, m, s = map(float, r[0].split())
+                d, dm, ds = map(float, r[1].lstrip("+-").split())
+                place = (h + m / 60 + s / 3600) * 15, (-1 if r[1][0] == "-" else 1) * (d + dm / 60 + ds / 3600)
+                for number in re.findall(r"UGC ?(\d+)(?![\dA-Z])", r[3]):
+                    positions.setdefault(number, place)
+    return positions
+
+
+def extras(ugc, pgc, rcw):
     """Objects the solver doesn't name: UGC galaxies of at least 1', and the southern nebulae of RCW."""
-    rows = []
+    rows, better = [], precise_positions(pgc)
     for source, prefix, kind in ((ugc, "UGC", "galaxy"), (rcw, "RCW", "HII region")):
         with open(source, encoding="utf-8") as f:
             lines = [line.rstrip("\n").split("\t") for line in f if line.strip() and not line.startswith("#")]
@@ -91,6 +108,10 @@ def extras(ugc, rcw):
             ra, dec, number, major, minor = (v.strip() for v in r[:5])
             if not major or prefix == "UGC" and float(major) < 1:
                 continue
+            if prefix == "UGC" and number in better:
+                near = better[number]
+                if separation(float(ra), float(dec), *near) < 0.1:   # else another galaxy
+                    ra, dec = near
             angle = r[5].strip() if prefix == "UGC" else ""
             rows.append([round(float(ra), 4), round(float(dec), 4), f"{prefix} {number}", kind, float(major), minor, angle])
     with open(OUT + "extras.csv", "w", encoding="utf-8", newline="") as f:
@@ -98,8 +119,8 @@ def extras(ugc, rcw):
     print(len(rows), "extras")
 
 
-def build(hyg, milky_way, asterion_sky, ugc, rcw, *open_ngc):
-    extras(ugc, rcw)
+def build(hyg, milky_way, asterion_sky, ugc, pgc, rcw, *open_ngc):
+    extras(ugc, pgc, rcw)
     milky_way_map(milky_way)
     neighbours(open_ngc)
     rows = []
