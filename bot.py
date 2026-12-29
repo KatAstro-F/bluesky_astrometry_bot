@@ -1,9 +1,14 @@
 import logging
 import tools
+import sky_render
 from credentials import credentials
 from astrometry import astrometry
 from bluesky import bluesky
+from local_solver import LocalSolver, NotSolved
 import time
+
+# Images the local solver can't solve are tried once on nova.astrometry.net. False: no third-party solver at all.
+NOVA_FALLBACK = True
 
 if __name__ == "__main__":
     # Configure logger to log messages to 'bot.log'
@@ -24,6 +29,21 @@ if __name__ == "__main__":
 
     # Create an instance of the astrometry class for handling astrometry.net operations
     astro = astrometry(logger, credentials["API_KEY"])
+
+    # Solve on this machine, with the catalogues installed by "python local_solver.py --install"
+    solver = LocalSolver(logger)
+
+    def reply_until_posted(images_list, reply_text, post_id):
+        while True:
+            try:
+                # Post a reply with the images and the generated text
+                bs.post_reply(images_list, reply_text, post_id)
+                bs.repost_original_post(post_id["parent_uri"], post_id["parent_cid"])
+                time.sleep(120)
+                return
+            except Exception as e:
+                logger.error("Error posting reply: %s", e)
+                time.sleep(30)
 
     # Enter an infinite loop to continuously check for notifications
     while True:
@@ -46,14 +66,31 @@ if __name__ == "__main__":
             continue
 
         try:
+            solution = solver.solve(image_path)
+            reply_text, images_list = sky_render.render_all(solution, image_path, "results/reply")
+        except Exception as e:
+            if isinstance(e, NotSolved):
+                logger.warning("%s", e)
+            else:
+                logger.exception("Error in the local solver")
+        else:
+            reply_until_posted(images_list, reply_text, post_id)
+            continue
+
+        try:
+            if not NOVA_FALLBACK:
+                raise NotSolved("No solution found.")
             # Log in, then perform astrometry on the downloaded image and get results and annotated images
-            # If the astrometry server is down, this waits and retries; only real failures raise
-            results, annotated_full_path, annotated_display_path, skymap1_path, skymap2_path = astro.solve_with_retry(image_path)
+            # A single try: other mentions must not wait for a third-party service
+            astro.login_astrometry()
+            results, annotated_full_path, annotated_display_path, skymap1_path, skymap2_path = astro.perform_astrometry_and_get_results(image_path)
         except Exception as e:
             # If an error occurs during astrometry, log it
             logger.error("Error performing astrometry: %s", e)
             # Reply to the user indicating that astrometry failed
-            fail_message = "Astrometry failed. @quantumkat.bsky.social"
+            fail_message = ("Sorry, I couldn't find where this image is in the sky 🔭\n\n"
+                            "I need visible stars: starless versions, the Moon, the Sun and planets can't be solved. "
+                            "@quantumkat.bsky.social")
             bs.post_reply({}, fail_message, post_id)            
             # Continue to the next iteration of the loop
             continue
@@ -72,15 +109,6 @@ if __name__ == "__main__":
             (skymap2_path, "Sky map - Zoom level 2"),
         ]
 
-        success=False
-        while not success:
-            try:
-                # Post a reply with the images and the generated text
-                bs.post_reply(images_list, reply_text, post_id)
-                bs.repost_original_post(post_id["parent_uri"],post_id["parent_cid"])
-                success=True
-                time.sleep(120)
-            except Exception as e:
-                logger.error("Error posting reply: %s", e)
+        reply_until_posted(images_list, reply_text, post_id)
 
         

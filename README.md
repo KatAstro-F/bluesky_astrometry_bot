@@ -1,25 +1,20 @@
 # Bluesky Astrometry Bot
 
-This repository hosts a Bluesky bot that performs astrometry on images mentioned in posts. When the bot is mentioned in a post containing an image, it analyzes the image using nova.astrometry.net and replies with:
+This repository hosts a Bluesky bot that performs astrometry on images mentioned in posts. When the bot is mentioned in a post containing an image, it finds where the image is in the sky and replies.
+
+Images are solved on the machine of the bot with [Asterion](https://github.com/asterion-solver/asterion). No third-party astrometry service is needed; nova.astrometry.net is only tried once when the local solver finds nothing (`NOVA_FALLBACK` in `bot.py`).
 
 ## Features
 
-Based on this image
+1. **Annotated photo**: Messier, NGC, IC, Sharpless, LBN, LDN, vdB, Barnard, UGC and RCW objects at their real size, named stars, constellation figures on wide fields, and a caption with a scale bar and the directions of north and east. Labels avoid each other.
+2. **Where in the sky?**: the photo at its place among the constellations and the Milky Way.
+3. **Next targets nearby**: its surroundings, with the famous objects around.
+4. **Identity card**: coordinates, field compared with the full Moon, when it is highest at midnight, objects and stars.
 
-<img src="https://github.com/KatAstro-F/bluesky_astrometry_bot/blob/main/ressources/test-image.jpg" alt="test image Bubble Nebula" width="25%">
+<img src="ressources/example_annotated.jpg" alt="Annotated photo" width="45%"> <img src="ressources/example_sky.jpg" alt="Where in the sky" width="45%">
+<img src="ressources/example_near.jpg" alt="Next targets nearby" width="45%"> <img src="ressources/example_card.jpg" alt="Identity card" width="45%">
 
-1. **Annotated Image**: The bot generates an annotated image highlighting detected celestial objects.
-       
-    <img src="https://github.com/KatAstro-F/bluesky_astrometry_bot/blob/main/ressources/12213519_annotated_full.png" alt="Annotated image" width="25%">
-
-2. **List of Objects Found**: Provides a list of objects detected in the field.
-
-    <img src="https://github.com/KatAstro-F/bluesky_astrometry_bot/blob/main/ressources/objects.jpg" alt="objects in field image" width="25%">
-
-3. **Sky Maps**: Generates two sky maps at different scales.
-
-    <img src="https://github.com/KatAstro-F/bluesky_astrometry_bot/blob/main/ressources/9532908_annotated_zoom1.jpg" alt="Sky map 1" width="25%">
-    <img src="https://github.com/KatAstro-F/bluesky_astrometry_bot/blob/main/ressources/9532908_annotated_zoom2.jpg" alt="Sky map 2" width="25%">
+The data and fonts used are credited in [ressources/sky/CREDITS.md](ressources/sky/CREDITS.md).
 
 ---
 
@@ -35,7 +30,17 @@ Based on this image
     ```bash
     pip install -r requirements.txt
     ```
-    Ensure you have Python 3.7+ and pip installed.
+    Ensure you have Python 3.10+ and pip installed.
+
+3. Install the star catalogues, once (2.3 GB, in `~/.asterion/catalogs` or `$ASTERION_CATALOGS`):
+    ```bash
+    python local_solver.py --install
+    ```
+
+4. Preview a reply without posting anything:
+    ```bash
+    python sky_render.py photo.jpg results/preview
+    ```
 
 ---
 
@@ -76,4 +81,4 @@ Set it up in your crontab for periodic execution:
 
 ---
 
-The bot listens for mentions on Bluesky, downloads attached images, performs astrometry via nova.astrometry.net, and posts a reply with the analysis results.
+The bot listens for mentions on Bluesky, downloads attached images, solves them locally, and posts a reply with the analysis results.

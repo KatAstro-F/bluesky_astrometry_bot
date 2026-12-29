@@ -450,7 +450,9 @@ class bluesky():
         if start_index == -1:
             return None  # Not found, so no facets to return
 
-        end_index = start_index + len(mention_str)
+        # Facets count UTF-8 bytes, not characters
+        start_index = len(post_text[:start_index].encode("utf-8"))
+        end_index = start_index + len(mention_str.encode("utf-8"))
 
         # Build the facets structure for a mention
         facets = [{
