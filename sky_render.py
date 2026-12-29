@@ -249,9 +249,11 @@ class Scene:
                     and separation(solution.ra, solution.dec, star[0], star[1]) <= solution.reach:
                 point = solution.to_pixel(star[0], star[1])
                 if solution.contains(point):
-                    # The components of multiple stars count once
-                    if not any(math.hypot(point[0] - q[0], point[1] - q[1]) < 0.012 * half and star_name(s) == star_name(star) != ""
-                               for s, q in self.stars[-6:]):
+                    # The components of multiple stars count once, the brightest one
+                    name = star_name(star)
+                    if not name or not any(star_name(s) == name and (separation(star[0], star[1], s[0], s[1]) < 0.05 or
+                                           math.hypot(point[0] - q[0], point[1] - q[1]) < 0.012 * half)
+                                           for s, q in self.stars):
                         self.stars.append((star, point))
         self.named_stars = [(s, p) for s, p in self.stars if star_name(s)]
 
@@ -401,6 +403,22 @@ def ellipse_points(solution, obj, factor):
     return points
 
 
+def tangled(rings, main, allowed=1):
+    """The names of the rings to replace by a small mark, so that few of them cross. rings: {name: (x, y, radius)}"""
+    def crossings(name):
+        x, y, r = rings[name]
+        return sum(abs(r - r2) < math.hypot(x - x2, y - y2) < r + r2
+                   for other, (x2, y2, r2) in rings.items() if other != name and other not in dots)
+
+    dots = set()
+    while True:
+        counts = {name: crossings(name) for name in rings if name not in dots}
+        if sum(counts.values()) / 2 <= allowed:
+            return dots
+        # The most tangled one, the largest if equal
+        dots.add(max((n for n in counts if n != main), key=lambda n: (counts[n], rings[n][2])))
+
+
 def draw_strip(scene, width, unit, factor):
     """The caption under the photo: nothing is written over the picture but its annotations."""
     solution = scene.solution
@@ -512,7 +530,14 @@ def annotated(scene, photo, path):
         if solution.reach >= 15 and not (obj.messier or obj.common_name):
             continue
         chosen.append((obj, point))
-    obstacles, borders = [], {}
+    rings = {}
+    for obj, point in chosen:
+        x, y = point[0] * factor, point[1] * factor
+        radius = max((math.hypot(px - x, py - y) for px, py in ellipse_points(solution, obj, factor)), default=0)
+        if unit * 3 < radius < 0.75 * math.hypot(width, height):
+            rings[obj.name] = (x, y, radius)
+    dots = tangled(rings, scene.main and scene.main.name)
+    obstacles, borders, private = [], {}, {}
     for obj, point in reversed(chosen):
         color = KINDS[kind(obj)]
         x, y = point[0] * factor, point[1] * factor
@@ -523,7 +548,14 @@ def annotated(scene, photo, path):
             outline = [(x + radius * math.cos(math.radians(a)), y + radius * math.sin(math.radians(a)))
                        for a in range(0, 361, 10)]
         shapes = []
-        if radius < 0.75 * math.hypot(width, height):
+        if obj.name in dots:
+            radius = unit * 0.8   # around its center, often a star which stays visible
+            outline = [(x + radius * math.cos(math.radians(a)), y + radius * math.sin(math.radians(a)))
+                       for a in range(0, 361, 10)]
+            shapes.append((outline, color + (235,), thin))
+            near = unit * 2.6   # the labels of the other objects stay away, or they would seem to name this one
+            private[obj.name] = (x - near, y - near, x + near, y + near)
+        elif radius < 0.75 * math.hypot(width, height):
             shown = sum(0 <= px < width and 0 <= py < height for px, py in outline) / len(outline)
             if obj.designation.startswith(("LBN", "LDN")):   # dashed: their positions and sizes are rough
                 dash = [outline[i:i + 2] for i in range(0, len(outline) - 1, 2)]
@@ -549,7 +581,7 @@ def annotated(scene, photo, path):
         picked += [(s, p, star_name(s)) for s, p in scene.named_stars if not s[4]][:5 - len(picked)]
     if len(picked) + len(chosen) < 7:
         picked += [(s, p, f"HD {s[8]}") for s, p in scene.stars if s[8] and not star_name(s)][:7 - len(picked) - len(chosen)]
-    marked = []
+    marked = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in private.values()]   # no cross over these marks
     for star, point, name in picked:
         x, y = point[0] * factor, point[1] * factor
         r = unit * 0.62
@@ -561,8 +593,11 @@ def annotated(scene, photo, path):
         texts.append((x, y, r * 1.6, name, KINDS["Star"], unit * 1.0, "Regular", False, shapes))
         obstacles.append((x - r, y - r, x + r, y + r))
 
-    labels, placed = Labels(width, height, obstacles), []
+    labels, placed = Labels(width, height, obstacles + list(private.values()) * 5), []
     for x, y, radius, value, color, points, weight, wanted, shapes in texts:
+        own = private.get(value.split("  ")[0])
+        if own:
+            labels.taken = [t for t in labels.taken if t is not own]
         f = font(points, weight)
         value = ellipsis(value, f, width * 0.7)
         w, h = text_size(value, f)
@@ -573,6 +608,8 @@ def annotated(scene, photo, path):
             value = value.split("  ")[0]
             w, h = text_size(value, f)
             box = labels.place(x, y, radius, w, h, border=border)
+        if own:
+            labels.taken += [own] * 5
         if box:   # a mark without its name would be a riddle: both are drawn, or none
             placed.append((box, h, value, f, color, points))
             for shape in shapes:
@@ -671,7 +708,8 @@ def outline(chart, solution):
     return points if all(points) else []
 
 
-def draw_chart(scene, photo, path, field, title, wide):
+def draw_chart(scene, photo, path, field, title, wide, least=0):
+    """Returns the path, or None when fewer than `least` other objects could be named on the chart."""
     solution = scene.solution
     width, height, ss = 1500, 1000, 2
     chart = Chart(solution.ra, solution.dec, field, width * ss, height * ss)
@@ -791,6 +829,8 @@ def draw_chart(scene, photo, path, field, title, wide):
             value = f"{obj.name}  {common_name(obj)}".strip()
             w, h = text_size(value, f)
             texts.append((labels.place(*p, r, w, h), value, f, color, h))
+        if sum(t[0] is not None for t in texts[1:]) < least:
+            return None
     for x, y, r, value in named[:14]:
         f = font(17 * ss)
         w, h = text_size(value, f)
@@ -811,6 +851,16 @@ def draw_chart(scene, photo, path, field, title, wide):
     d.text((chart.width - 36 * ss, 47 * ss), f"{angle_text(field)} wide", font=font(22 * ss, "SemiBold"), fill=WHITE, anchor="rs")
     d.text((chart.width - 36 * ss, 82 * ss), "North up · East left", font=font(20 * ss), fill=MUTED, anchor="rs")
     return save(image.resize((width, height), Image.LANCZOS), path)
+
+
+def targets(solution, field):
+    """How many famous objects a chart of this width shows, out of the photo."""
+    chart = Chart(solution.ra, solution.dec, field, 1500, 1000)
+    count = 0
+    for obj in around(solution, 0, field * 0.62):
+        p = chart.project(obj.ra, obj.dec)
+        count += chart.visible(p, -20) and p[1] > 118 and not solution.contains(solution.to_pixel(obj.ra, obj.dec))
+    return count
 
 
 def around(solution, nearest, farthest):
@@ -910,7 +960,7 @@ def card(scene, photo, path):
     rows = entries[:keep] + starred[:14 - min(len(entries), keep)]
     inside = {o.name for o, _ in scene.objects}
     # around() gives the most famous first: those are kept, then listed by distance
-    close = sorted([o for o in around(solution, solution.reach, solution.reach + 12) if o.name not in inside][:7],
+    close = sorted([o for o in around(solution, solution.reach, solution.reach + 16) if o.name not in inside][:7],
                    key=lambda o: separation(solution.ra, solution.dec, o.ra, o.dec)) if len(rows) <= 7 else []
     head = f"IN THIS IMAGE · {len(entries)} OBJECT{'S' if len(entries) != 1 else ''}"
     text(74, 590, head, 18, MUTED, "SemiBold")
@@ -985,10 +1035,11 @@ def render_all(solution, image_path, prefix):
                    f"Sky chart, north up: this photo in the constellation {scene.constellation}, among its neighbours."))
     if reach < 12:
         near = max(9.0, reach * 6)   # wide enough to show other targets
-        while near < 24 and len(around(solution, reach, near * 0.3)) < 4:
+        while near < 36 and (len(around(solution, reach, near * 0.3)) < 4 if near < 24 else targets(solution, near) < 4):
             near += 2
-        images.append((draw_chart(scene, photo, f"{prefix}_near.jpg", near, "Next targets nearby", False),
-                       f"Closer sky chart, {angle_text(near)} wide, with this photo at its place among the stars."))
+        chart = draw_chart(scene, photo, f"{prefix}_near.jpg", near, "Next targets nearby", False, least=3)
+        if chart:   # an almost empty chart would be of no use
+            images.append((chart, f"Closer sky chart, {angle_text(near)} wide, with this photo at its place among the stars."))
     images.append((card(scene, photo, f"{prefix}_card.jpg"),
                    f"Identity card of the image: {scene.title}, coordinates, field compared with the full Moon, "
                    f"highest at midnight in {best_season(solution.ra)}, and its main objects."))
