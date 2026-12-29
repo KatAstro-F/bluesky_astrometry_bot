@@ -419,19 +419,30 @@ def tangled(rings, main, allowed=1):
         dots.add(max((n for n in counts if n != main), key=lambda n: (counts[n], rings[n][2])))
 
 
-def draw_strip(scene, width, unit, factor):
-    """The caption under the photo: nothing is written over the picture but its annotations."""
-    solution = scene.solution
-    pad = unit * 1.3
-    portrait = width < unit * 42
-    height = round(unit * (10.2 if portrait else 6.4))
-    strip = Image.new("RGB", (width, height), NIGHT)
-    d = ImageDraw.Draw(strip)
-    d.rectangle((0, 0, width, max(2, unit * 0.12)), fill=ACCENT)
+FRAME = 2000, 1333   # Bluesky crops the thumbnails of a grid to 3:2: an image of this shape is shown whole
 
-    # Compass: directions of north and east on the photo
-    radius = unit * 1.75
-    cx, cy = width - pad - radius - unit * 0.3, unit * 3.2
+
+def wrap(value, f, width):
+    lines = [""]
+    for word in value.split(" "):
+        if lines[-1] and f.getlength(f"{lines[-1]} {word}") > width:
+            lines.append("")
+        lines[-1] = f"{lines[-1]} {word}".strip()
+    return lines
+
+
+def fit_wrapped(value, size, width, most, weight="Regular", smallest=40):
+    """The largest font which writes the text in at most this number of lines, and these lines."""
+    while True:
+        f = font(size, weight)
+        lines = wrap(value, f, width)
+        if size <= smallest or len(lines) <= most and max(f.getlength(line) for line in lines) <= width:
+            return f, [ellipsis(line, f, width) for line in lines[:most]]
+        size *= 0.94
+
+
+def draw_compass(d, solution, cx, cy, radius):
+    """The directions of north and east on the photo."""
     center = solution.to_pixel(solution.ra, solution.dec)
     step = min(solution.reach * 0.2, 1)
     for name, ra, dec, color in (("N", solution.ra, solution.dec + step, ACCENT),
@@ -443,59 +454,106 @@ def draw_strip(scene, width, unit, factor):
         dx, dy = point[0] - center[0], point[1] - center[1]
         n = math.hypot(dx, dy) or 1
         dx, dy = dx / n, dy / n
-        ex, ey = cx + dx * radius * 0.8, cy + dy * radius * 0.8
-        d.line((cx, cy, ex, ey), fill=color, width=max(2, round(unit * 0.13)))
-        s = unit * 0.32
+        ex, ey = cx + dx * radius * 0.7, cy + dy * radius * 0.7
+        d.line((cx, cy, ex, ey), fill=color, width=6)
+        s = radius * 0.2
         d.polygon([(ex + dx * s, ey + dy * s), (ex - dy * s * .7, ey + dx * s * .7), (ex + dy * s * .7, ey - dx * s * .7)],
                   fill=color)
-        d.text((cx + dx * radius * 1.32, cy + dy * radius * 1.32), name, font=font(unit * 0.85, "SemiBold"),
-               fill=color, anchor="mm")
+        d.text((cx + dx * radius * 1.2, cy + dy * radius * 1.2), name, font=font(38, "Bold"), fill=color, anchor="mm")
 
-    # Scale bar: a round angle, about a sixth of the width
+
+def draw_scale(d, solution, x, y, room, factor):
+    """A scale bar from x, of a round angle."""
     nice = [n / 3600 for n in (10, 20, 30)] + [n / 60 for n in (1, 2, 5, 10, 20, 30)] + [1, 2, 5, 10, 20]
     per_pixel = solution.scale / 3600 / factor
-    bar = min(nice, key=lambda n: abs(math.log(n / (per_pixel * width / 6))))
+    fitting = [n for n in nice if n / per_pixel <= room] or nice[:1]
+    bar = min(fitting, key=lambda n: abs(math.log(n / (per_pixel * room * 0.8))))
     length = bar / per_pixel
-    right = cx - radius - unit * 2.2
-    bx, by = (pad, unit * 8.6) if portrait else (right - length, unit * 4.0)
-    d.line((bx, by, bx + length, by), fill=WHITE, width=max(2, round(unit * 0.14)))
-    for x in (bx, bx + length):
-        d.line((x, by - unit * 0.35, x, by + unit * 0.35), fill=WHITE, width=max(2, round(unit * 0.14)))
+    d.line((x, y, x + length, y), fill=WHITE, width=6)
+    for end in (x, x + length):
+        d.line((end, y - 14, end, y + 14), fill=WHITE, width=6)
     label = f"{bar:g}°" if bar >= 1 else f"{bar * 60:.0f}′" if bar >= 1 / 60 else f"{bar * 3600:.0f}″"
-    if portrait:
-        d.text((bx + length + unit * 0.7, by), label, font=font(unit * 1.0, "SemiBold"), fill=WHITE, anchor="lm")
-    else:
-        d.text((bx + length / 2, by - unit * 1.2), label, font=font(unit * 1.0, "SemiBold"), fill=WHITE, anchor="mm")
+    d.text((x + length / 2, y - 38), label, font=font(38, "SemiBold"), fill=WHITE, anchor="mm")
 
-    room = (cx - radius - unit * 1.6 if portrait else bx - unit * 1.5) - pad
-    f = fit_font(scene.title, unit * 2.1, room, "Bold")
-    d.text((pad, unit * 2.35), ellipsis(scene.title, f, room), font=f, fill=WHITE, anchor="ls")
-    f = fit_font(scene.subtitle, unit * 1.1, room, smallest=unit * 0.8)
-    d.text((pad, unit * 3.95), ellipsis(scene.subtitle, f, room), font=f, fill=ACCENT, anchor="ls")
-    facts = f"Center RA {ra_text(solution.ra)}   Dec {dec_text(solution.dec)}"
-    size = f"{angle_text(solution.field_width)} × {angle_text(solution.field_height)}   {solution.scale:.2f}″/px"
-    if portrait:
-        d.text((pad, unit * 5.55), facts, font=fit_font(facts, unit, width - 2 * pad), fill=MUTED, anchor="ls")
-        d.text((pad, unit * 7.0), size, font=fit_font(size, unit, width - 2 * pad), fill=MUTED, anchor="ls")
+
+def frame(scene, size):
+    """The frame of the annotated photo: (image, size of the photo, its position, scale). The caption is large enough to
+    be read in a thumbnail: beside the photo, or under it when it's wide."""
+    solution = scene.solution
+    width, height = FRAME
+    ratio = size[0] / size[1]
+    image = Image.new("RGB", FRAME, NIGHT)
+    d = ImageDraw.Draw(image)
+    facts = [f"RA {ra_text(solution.ra)}", f"Dec {dec_text(solution.dec)}",
+             f"{angle_text(solution.field_width)} × {angle_text(solution.field_height)}", f"{solution.scale:.2f}″/px"]
+    if ratio > 1.36:
+        band = 258
+        ph = min(height - band, round(width / ratio))
+        pw = round(ph * ratio)
+        band = height - ph
+        at = ((width - pw) // 2, 0)
+        top = ph + (band - 258) // 2
+        d.rectangle((0, ph, width, ph + 7), fill=ACCENT)
+        room = 1330
+        f = fit_font(scene.title, 128, room, "Bold", smallest=70)
+        d.text((44, top + 112), ellipsis(scene.title, f, room), font=f, fill=WHITE, anchor="ls")
+        f = fit_font(scene.subtitle, 50, room, "SemiBold", smallest=36)
+        d.text((44, top + 192), ellipsis(scene.subtitle, f, room), font=f, fill=ACCENT, anchor="ls")
+        d.text((44, top + 240), "   ".join(facts), font=font(34), fill=MUTED, anchor="ls")
+        draw_scale(d, solution, 1440, top + 150, 330, pw / size[0])
+        draw_compass(d, solution, 1880, top + 138, 74)
     else:
-        line = f"{facts}   {size}"
-        d.text((pad, unit * 5.35), line, font=fit_font(line, unit, room), fill=MUTED, anchor="ls")
-    return strip
+        side = max(600, round(width - height * ratio))
+        pw = width - side
+        ph = round(pw / ratio)
+        if ph > height:
+            ph, pw = height, round(height * ratio)
+        at = (0, (height - ph) // 2)
+        d.rectangle((pw, 0, pw + 7, height), fill=ACCENT)
+        x, room = pw + 52, width - pw - 96
+        f, lines = fit_wrapped(scene.title, 150, room, 3, "Bold", 64)
+        y = 70
+        for line in lines:
+            d.text((x, y), line, font=f, fill=WHITE)
+            y += f.size * 1.12
+        y += 26
+        f, lines = fit_wrapped(scene.subtitle, 62, room, 4, "SemiBold", 40)
+        for line in lines:
+            d.text((x, y), line, font=f, fill=ACCENT)
+            y += f.size * 1.25
+        others = [o for o, _ in scene.objects if o is not scene.main]
+        rows = min(len(others), int((height - 550 - y - 110) // 64), 7)
+        if rows > 0:
+            y += 44
+            d.text((x, y), "ALSO HERE" if scene.main else "IN VIEW", font=font(34, "Bold"), fill=MUTED)
+            y += 56
+            for obj in others[:rows]:
+                d.ellipse((x, y + 16, x + 24, y + 40), fill=KINDS[kind(obj)])
+                name = common_name(obj)
+                f = font(46, "SemiBold")
+                d.text((x + 42, y), ellipsis(f"{obj.name}  {name}" if name else obj.name, f, room - 42), font=f, fill=WHITE)
+                y += 64
+        y = height - 520
+        for line in facts:
+            d.text((x, y), line, font=font(46), fill=MUTED)
+            y += 62
+        draw_scale(d, solution, x, height - 90, room - 230, pw / size[0])
+        draw_compass(d, solution, width - 130, height - 120, 78)
+    return image, (pw, ph), at, pw / size[0]
 
 
 def annotated(scene, photo, path):
     solution = scene.solution
-    factor = min(2000 / max(photo.size), max(1.0, 1500 / max(photo.size)))
-    size = round(photo.width * factor), round(photo.height * factor)
+    framed, size, at, factor = frame(scene, photo.size)
     image = photo.convert("RGB")
     if size != image.size:
         image = image.resize(size, Image.LANCZOS)
     width, height = size
-    unit = max(18.0, max(size) * 0.0135, min(size) * 0.019)
+    unit = 28 if solution.reach >= 15 else min(34, max(25, width * 0.026))   # smaller on a narrow or a crowded photo
     ss = 2
     layer = Image.new("RGBA", (width * ss, height * ss), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    thin = max(2, round(unit * 0.09 * ss))
+    thin = max(2, round(unit * 0.16 * ss))
 
     def polyline(points, color, w=thin, shadow=True):
         points = [(x * ss, y * ss) for x, y in points]
@@ -516,14 +574,14 @@ def annotated(scene, photo, path):
                     seen += [p for p in (a, b) if solution.contains(p)]
             if len(seen) >= 4:
                 texts.append((sum(p[0] for p in seen) / len(seen) * factor, sum(p[1] for p in seen) / len(seen) * factor,
-                              0, sky()["names"].get(code, code).upper(), (150, 200, 255), unit * 1.1, "SemiBold", False, []))
+                              0, sky()["names"].get(code, code).upper(), (150, 200, 255), unit * 1.3, "SemiBold", False, []))
 
     # Deep sky objects. Few enough to stay readable; faint complexes only when there's nothing better.
-    most = 14 if solution.reach < 15 else 10
+    most = 9
     chosen = []
     for obj, point in scene.objects:
         minor_catalog = obj.designation.startswith(("LBN", "LDN"))
-        if len(chosen) >= (5 if minor_catalog else most):
+        if len(chosen) >= (4 if minor_catalog else most):
             continue
         if (obj.major_arcmin or 0) / 60 > 3 * solution.reach and obj is not scene.main:
             continue
@@ -564,11 +622,13 @@ def annotated(scene, photo, path):
                 shapes.append((outline, color + (235 if shown > 0.6 else 120,), thin if obj is not scene.main else round(thin * 1.5)))
         name = common_name(obj)
         value = f"{obj.name}  {name}" if name else obj.name
-        texts.insert(0, (x, y, radius, value, color, unit * (1.5 if obj is scene.main else 1.2),
-                         "Bold" if obj is scene.main else "SemiBold", True, shapes))
+        if obj is scene.main and name:   # its designation is in the caption
+            value = name
+        texts.insert(0, (x, y, radius, value, color, unit * (2.0 if obj is scene.main else 1.45),
+                         "Bold" if obj is scene.main else "SemiBold", obj.name, shapes))
         borders[obj.name] = outline
         if radius < unit * 3:
-            obstacles.append((x - radius, y - radius, x + radius, y + radius))
+            obstacles += [(x - radius, y - radius, x + radius, y + radius)] * 3   # never hidden by a label
         else:   # labels avoid the lines, and the core of the objects
             t = unit * 0.3
             obstacles += [(px - t, py - t, px + t, py + t) for px, py in outline]
@@ -579,8 +639,8 @@ def annotated(scene, photo, path):
     picked = [(s, p, star_name(s)) for s, p in scene.named_stars if s[4]][:6]
     if len(picked) < 5:
         picked += [(s, p, star_name(s)) for s, p in scene.named_stars if not s[4]][:5 - len(picked)]
-    if len(picked) + len(chosen) < 7:
-        picked += [(s, p, f"HD {s[8]}") for s, p in scene.stars if s[8] and not star_name(s)][:7 - len(picked) - len(chosen)]
+    if len(picked) + len(chosen) < 4:
+        picked += [(s, p, f"HD {s[8]}") for s, p in scene.stars if s[8] and not star_name(s)][:4 - len(picked) - len(chosen)]
     marked = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in private.values()]   # no cross over these marks
     for star, point, name in picked:
         x, y = point[0] * factor, point[1] * factor
@@ -590,41 +650,44 @@ def annotated(scene, photo, path):
         marked.append((x, y))
         shapes = [([(x + dx * r, y + dy * r), (x + dx * r * 1.9, y + dy * r * 1.9)], KINDS["Star"] + (235,), thin)
                   for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]   # an open cross leaves the star visible
-        texts.append((x, y, r * 1.6, name, KINDS["Star"], unit * 1.0, "Regular", False, shapes))
-        obstacles.append((x - r, y - r, x + r, y + r))
+        texts.append((x, y, r * 1.6, name, KINDS["Star"], unit * 1.15, "SemiBold", False, shapes))
+        obstacles += [(x - r * 1.9, y - r * 1.9, x + r * 1.9, y + r * 1.9)] * 2
 
     labels, placed = Labels(width, height, obstacles + list(private.values()) * 5), []
     for x, y, radius, value, color, points, weight, wanted, shapes in texts:
-        own = private.get(value.split("  ")[0])
+        own = private.get(wanted)
         if own:
             labels.taken = [t for t in labels.taken if t is not own]
-        f = font(points, weight)
-        value = ellipsis(value, f, width * 0.7)
-        w, h = text_size(value, f)
-        border = borders.get(value.split("  ")[0], ()) if wanted and radius > unit * 2 else ()
-        box = labels.place(x, y, radius, w, h, border=border,
-                           force=wanted and scene.main is not None and value.split("  ")[0] == scene.main.name)
-        if box is None and "  " in value:   # no room for the common name: the designation alone may fit
-            value = value.split("  ")[0]
-            w, h = text_size(value, f)
-            box = labels.place(x, y, radius, w, h, border=border)
+        main = bool(wanted) and scene.main is not None and wanted == scene.main.name
+        border = borders.get(wanted, ()) if radius > unit * 2 else ()
+        # No room for the common name: the designation alone may fit
+        for text in dict.fromkeys((value, value.split("  ")[0])):
+            f = fit_font(text, points, width * 0.8, weight, smallest=unit)
+            text = ellipsis(text, f, width * 0.8)
+            w, h = text_size(text, f)
+            tag = bool(shapes)   # the names of constellations have no background
+            w, h = (w + h * 0.6, h * 1.12) if tag else (w, h)
+            box = labels.place(x, y, radius, w, h, border=border, force=main)
+            if box:
+                break
         if own:
             labels.taken += [own] * 5
         if box:   # a mark without its name would be a riddle: both are drawn, or none
-            placed.append((box, h, value, f, color, points))
+            placed.append((box, text, f, color, "main" if main else "object" if wanted else "star" if tag else ""))
             for shape in shapes:
                 polyline(*shape)
+    # Labels are tags: they stay visible on any picture, even in a thumbnail
+    for box, _, f, color, style in placed:
+        if style:
+            d.rounded_rectangle([v * ss for v in box], radius=f.size * 0.3 * ss, fill=color + (255,) if style == "main" else NIGHT + (225,),
+                                outline=color + (255,) if style == "object" else None, width=round(unit * 0.09 * ss))
     layer = layer.resize(size, Image.LANCZOS)
     image.paste(layer.convert("RGB"), (0, 0), layer.getchannel("A"))
     d = ImageDraw.Draw(image)
-    for box, h, value, f, color, points in placed:
-        d.text((box[0], box[1] + h / 2), value, font=f, fill=color, anchor="lm",
-               stroke_width=max(2, round(points * 0.11)), stroke_fill=(5, 8, 18))
-
-    strip = draw_strip(scene, width, unit * (1.0 if width > unit * 42 else 0.95), factor)
-    framed = Image.new("RGB", (width, height + strip.height), NIGHT)
-    framed.paste(image, (0, 0))
-    framed.paste(strip, (0, height))
+    for box, text, f, color, style in placed:
+        d.text(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), text, font=f, fill=NIGHT if style == "main" else color, anchor="mm",
+               stroke_width=0 if style else 4, stroke_fill=NIGHT)
+    framed.paste(image, at)
     return save(framed, path)
 
 
@@ -806,37 +869,54 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
         box = (cx - r * 1.45, cy - r * 1.45, cx + r * 1.45, cy + r * 1.45)
 
     # Other objects around
-    header = 118 * ss
-    labels = Labels(chart.width, chart.height, [(0, 0, chart.width, header), box])
+    header = 160 * ss
+    shown, rings = [], []
+    for obj in [] if wide else around(solution, 0, field * 0.62):
+        p = chart.project(obj.ra, obj.dec)
+        r = max(9 * ss, (obj.major_arcmin or 0) / 120 / field * chart.width)
+        if chart.visible(p, -20) and p[1] > header and not solution.contains(solution.to_pixel(obj.ra, obj.dec)) \
+                and r <= chart.width / 4 and len(shown) < 10:
+            shown.append((obj, p, r))
+            t = 5 * ss
+            rings += [(p[0] + r * math.cos(a) - t, p[1] + r * math.sin(a) - t, p[0] + r * math.cos(a) + t, p[1] + r * math.sin(a) + t)
+                      for a in (math.radians(b) for b in range(0, 360, 15))] if r > 20 * ss else [(p[0] - r, p[1] - r, p[0] + r, p[1] + r)]
+    labels = Labels(chart.width, chart.height, [(0, 0, chart.width, header), box] + rings)
     texts = []
-    f = font(26 * ss, "Bold")
+    f = font(44 * ss, "Bold")
     value = scene.title
     w, h = text_size(value, f)
-    texts.append((labels.place(cx, cy, (box[3] - box[1]) / 2, w, h), value, f, ACCENT, h))
+    texts.append((labels.place(cx, cy, (box[3] - box[1]) / 2, w, h) if wide else None, value, f, ACCENT, h))
     if not wide:
-        count = 0
-        for obj in around(solution, 0, field * 0.62):
-            p = chart.project(obj.ra, obj.dec)
-            if not chart.visible(p, -20) or p[1] < header or box[0] < p[0] < box[2] and box[1] < p[1] < box[3]:
-                continue
+        for obj, p, r in shown:
             color = KINDS[kind(obj)]
-            r = max(7 * ss, (obj.major_arcmin or 0) / 120 / field * chart.width)
-            if r > chart.width / 4 or count >= 12:
-                continue
-            count += 1
-            d.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), outline=color + (230,), width=2 * ss)
-            f = font(17 * ss, "SemiBold")
+            f = font(27 * ss, "SemiBold")
             value = f"{obj.name}  {common_name(obj)}".strip()
             w, h = text_size(value, f)
-            texts.append((labels.place(*p, r, w, h), value, f, color, h))
+            d.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), outline=color + (240,), width=3 * ss)
+            if box[0] < p[0] < box[2] and box[1] < p[1] < box[3]:   # under the target: its label is outside, with a line
+                away = max(box[2] - box[0], box[3] - box[1]) / 2 * 1.05
+                angle = math.atan2(p[1] - cy, p[0] - cx)
+                ends = [(cx + away * math.cos(angle + t), cy + away * math.sin(angle + t)) for t in (0, .25, -.25, .5, -.5)]
+                place = labels.place(cx, cy, away, w, h, border=ends)
+                if place:
+                    end = min(max(p[0], place[0]), place[2]), min(max(p[1], place[1]), place[3])
+                    n = math.hypot(end[0] - p[0], end[1] - p[1]) or 1
+                    d.line((p[0] + (end[0] - p[0]) * r / n, p[1] + (end[1] - p[1]) * r / n, *end), fill=color + (200,), width=2 * ss)
+            else:
+                place = labels.place(*p, r, w, h)
+                if place is None and common_name(obj):
+                    value = obj.name
+                    w, h = text_size(value, f)
+                    place = labels.place(*p, r, w, h)
+            texts.append((place, value, f, color, h))
         if sum(t[0] is not None for t in texts[1:]) < least:
             return None
     for x, y, r, value in named[:14]:
-        f = font(17 * ss)
+        f = font(24 * ss)
         w, h = text_size(value, f)
         texts.append((labels.place(x, y, r, w, h), value, f, (206, 216, 240), h))
     for x, y, value in names:
-        f = font((21 if wide else 19) * ss, "SemiBold")
+        f = font(30 * ss, "SemiBold")
         w, h = text_size(value, f)
         texts.append((labels.place(x, y, 0, w, h), value, f, (130, 172, 240), h))
     for place, value, f, color, h in texts:
@@ -844,12 +924,14 @@ def draw_chart(scene, photo, path, field, title, wide, least=0):
             d.text((place[0], place[1] + h / 2), value, font=f, fill=color, anchor="lm", stroke_width=3 * ss, stroke_fill=NIGHT)
 
     # Header
-    d.rectangle((0, 0, chart.width, 100 * ss), fill=NIGHT + (225,))
-    d.rectangle((0, 100 * ss, chart.width, 102 * ss), fill=ACCENT)
-    d.text((36 * ss, 47 * ss), title, font=font(34 * ss, "Bold"), fill=WHITE, anchor="ls")
-    d.text((36 * ss, 82 * ss), scene.title if scene.constellation in scene.title else f"{scene.title} · {scene.constellation}", font=font(22 * ss), fill=ACCENT, anchor="ls")
-    d.text((chart.width - 36 * ss, 47 * ss), f"{angle_text(field)} wide", font=font(22 * ss, "SemiBold"), fill=WHITE, anchor="rs")
-    d.text((chart.width - 36 * ss, 82 * ss), "North up · East left", font=font(20 * ss), fill=MUTED, anchor="rs")
+    d.rectangle((0, 0, chart.width, 140 * ss), fill=NIGHT + (235,))
+    d.rectangle((0, 140 * ss, chart.width, 145 * ss), fill=ACCENT)
+    d.text((36 * ss, 76 * ss), title, font=font(68 * ss, "Bold"), fill=WHITE, anchor="ls")
+    where = scene.title if scene.constellation in scene.title else f"{scene.title} · {scene.constellation}"
+    f = fit_font(where, 36 * ss, 1080 * ss, "SemiBold")
+    d.text((36 * ss, 122 * ss), where, font=f, fill=ACCENT, anchor="ls")
+    d.text((chart.width - 36 * ss, 70 * ss), f"{angle_text(field)} wide", font=font(36 * ss, "SemiBold"), fill=WHITE, anchor="rs")
+    d.text((chart.width - 36 * ss, 120 * ss), "North up · East left", font=font(28 * ss), fill=MUTED, anchor="rs")
     return save(image.resize((width, height), Image.LANCZOS), path)
 
 
@@ -859,7 +941,7 @@ def targets(solution, field):
     count = 0
     for obj in around(solution, 0, field * 0.62):
         p = chart.project(obj.ra, obj.dec)
-        count += chart.visible(p, -20) and p[1] > 118 and not solution.contains(solution.to_pixel(obj.ra, obj.dec))
+        count += chart.visible(p, -20) and p[1] > 160 and not solution.contains(solution.to_pixel(obj.ra, obj.dec))
     return count
 
 

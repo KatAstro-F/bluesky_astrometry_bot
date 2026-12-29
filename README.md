@@ -6,7 +6,7 @@ Images are solved on the machine of the bot with [Asterion](https://github.com/a
 
 ## Features
 
-1. **Annotated photo**: Messier, NGC, IC, Sharpless, LBN, LDN, vdB, Barnard, UGC and RCW objects at their real size, named stars, constellation figures on wide fields, and a caption with a scale bar and the directions of north and east. Labels avoid each other.
+1. **Annotated photo**: Messier, NGC, IC, Sharpless, LBN, LDN, vdB, Barnard, UGC and RCW objects at their real size, named stars, constellation figures on wide fields, and a large caption with a scale bar and the directions of north and east. The image has the 3:2 shape of the thumbnails of Bluesky, so that nothing is cropped and the title stays readable.
 2. **Where in the sky?**: the photo at its place among the constellations and the Milky Way.
 3. **Next targets nearby**: its surroundings, with the famous objects around. It is left out when fewer than three can be shown.
 4. **Identity card**: coordinates, field compared with the full Moon, when it is highest at midnight, objects and stars.
