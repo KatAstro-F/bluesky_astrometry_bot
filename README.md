@@ -6,13 +6,13 @@ Images are solved on the machine of the bot with [Asterion](https://github.com/a
 
 ## Features
 
-1. **Annotated photo**: Messier, NGC, IC, Sharpless, LBN, LDN, vdB, Barnard, UGC and RCW objects at their real size, named stars, constellation figures on wide fields, and a large caption with a scale bar and the directions of north and east. The image has the 3:2 shape of the thumbnails of Bluesky, so that nothing is cropped and the title stays readable.
-2. **Where in the sky?**: the photo at its place among the constellations and the Milky Way.
-3. **Next targets nearby**: its surroundings, with the famous objects around. It is left out when fewer than three can be shown.
-4. **Identity card**: coordinates, field compared with the full Moon, when it is highest at midnight, objects and stars.
+1. **Annotated photo**: Messier, NGC, IC, Sharpless, LBN, LDN, vdB, Barnard, UGC and RCW objects at their real size, named stars and constellation figures on wide fields, in the green of astrometry.net. Laid out as the figure of an article: axes graduated in right ascension and declination, caption, scale bar and directions.
+2. **Position in the sky**: the photo at its place among the constellations and the Milky Way.
+3. **Nearby targets**: its surroundings, with the famous objects around. It is left out when fewer than three can be shown.
+4. **Table of results**: coordinates, field compared with the full Moon, when it is highest at midnight, objects and stars.
 
-<img src="ressources/example_annotated.jpg" alt="Annotated photo" width="45%"> <img src="ressources/example_sky.jpg" alt="Where in the sky" width="45%">
-<img src="ressources/example_near.jpg" alt="Next targets nearby" width="45%"> <img src="ressources/example_card.jpg" alt="Identity card" width="45%">
+<img src="ressources/example_annotated.jpg" alt="Annotated photo" width="45%"> <img src="ressources/example_sky.jpg" alt="Position in the sky" width="45%">
+<img src="ressources/example_near.jpg" alt="Nearby targets" width="45%"> <img src="ressources/example_card.jpg" alt="Table of results" width="45%">
 
 The data and fonts used are credited in [ressources/sky/CREDITS.md](ressources/sky/CREDITS.md).
 

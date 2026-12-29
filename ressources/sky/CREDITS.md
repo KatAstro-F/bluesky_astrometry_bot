@@ -12,7 +12,7 @@
   Rodgers A.W., Campbell C.T., Whiteoak J.B. (1960), H-alpha emission regions in the southern Milky Way, CDS VII/216.
   Retrieved with VizieR (CDS, Strasbourg).
 - `constellations.txt`: Roman N.G. (1987), PASP 99, 695, CDS VI/42, as published by Asterion.
-- `Inter-*.ttf`: [Inter](https://rsms.me/inter/) by The Inter Project Authors, SIL Open Font License 1.1 (`Inter-LICENSE.txt`).
+- `DejaVuSans*.ttf`: [DejaVu Sans](https://dejavu-fonts.github.io/), Bitstream Vera license (`DejaVu-LICENSE.txt`).
 
 The plate solver is [Asterion](https://github.com/asterion-solver/asterion) (Apache 2.0). Its deep sky objects come from
 OpenNGC (CC BY-SA 4.0) and the catalogues of Sharpless, van den Bergh and Lynds (VizieR, CDS). Its star catalogues use
