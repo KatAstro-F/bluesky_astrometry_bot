@@ -45,23 +45,10 @@ if __name__ == "__main__":
             bs.post_reply({}, fail_message, post_id)
             continue
 
-        # Log into astrometry.net before performing astrometry on the image
-        #added retry on fail, if astrometry server is down
-        while (True):
-            try:
-                astro.login_astrometry()
-                break
-            except:
-                #astrometry server is down, just wait
-                time.sleep(120)
-
-
-
-
         try:
-            # Perform astrometry on the downloaded image and get results and annotated images
-            # If the astrometry server is down or times out, an exception will be raised
-            results, annotated_full_path, annotated_display_path, skymap1_path, skymap2_path = astro.perform_astrometry_and_get_results(image_path)
+            # Log in, then perform astrometry on the downloaded image and get results and annotated images
+            # If the astrometry server is down, this waits and retries; only real failures raise
+            results, annotated_full_path, annotated_display_path, skymap1_path, skymap2_path = astro.solve_with_retry(image_path)
         except Exception as e:
             # If an error occurs during astrometry, log it
             logger.error("Error performing astrometry: %s", e)

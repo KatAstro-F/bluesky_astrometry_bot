@@ -10,9 +10,18 @@ from urllib3.util.retry import Retry
 
 BASE_URL = "https://nova.astrometry.net/api"   # HTTPS
 
+RETRY_DELAY = 120          # seconds to wait when nova.astrometry.net is unavailable
+MAX_SOLVE_ATTEMPTS = 100   # attempts after a successful login, so one image cannot block forever
+
+
+class AstrometryUnavailable(Exception):
+    """nova.astrometry.net could not be reached: retry later, the image is not at fault."""
+
+
 class astrometry():
     def __init__(self, logger, API_KEY):
         self.logger = logger
+        self.last_poll_failed = False  # True when the latest status request got no usable answer
         self.API_KEY = API_KEY
         self.session = None  # API session token
         # Persistent HTTP session for all calls (API + images)
@@ -75,8 +84,18 @@ class astrometry():
                 'file': file,
                 'request-json': (None, json.dumps(request_payload), 'text/plain')
             }
-            response = self.http.post(url, files=files, timeout=120)
-        response_data = response.json()
+            try:
+                response = self.http.post(url, files=files, timeout=120)
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise AstrometryUnavailable(f"Upload got HTTP {response.status_code}")
+            except requests.exceptions.RequestException as e:
+                raise AstrometryUnavailable(f"Upload failed: {e}") from e
+        # Any other HTTP error is a real rejection of this file: do not retry it.
+        response.raise_for_status()
+        try:
+            response_data = response.json()
+        except ValueError as e:
+            raise AstrometryUnavailable("Upload got a non-JSON answer") from e
 
         if response_data.get("status") == "success":
             self.logger.info(f"File uploaded to astrometry. Submission ID: {response_data['subid']}")
@@ -88,6 +107,7 @@ class astrometry():
     def check_submission_status(self, subid):
         """Return (jobs, calibrations). On transient network errors, return ([], [])."""
         url = f"{BASE_URL}/submissions/{subid}"
+        self.last_poll_failed = False
         try:
             response = self.http.get(url, timeout=30)
             response.raise_for_status()
@@ -111,12 +131,14 @@ class astrometry():
             return jobs, calibrations
         except requests.exceptions.RequestException as e:
             # Transient issue: let the outer loop keep waiting using existing sleeps/timeouts
+            self.last_poll_failed = True
             self.logger.warning(f"Transient error getting submission status for {subid}: {e}")
             return [], []
 
     def is_job_ready(self, job_id):
         """Return True (success), False (failure), or None (not ready or transient error)."""
         url = f"{BASE_URL}/jobs/{job_id}"
+        self.last_poll_failed = False
         try:
             response = self.http.get(url, timeout=30)
             if response.status_code == 200:
@@ -128,10 +150,12 @@ class astrometry():
                 else:
                     return None
             else:
+                self.last_poll_failed = True
                 self.logger.error(f"Failed to fetch job status for {job_id}. Response: {response.text}")
                 return None
         except requests.exceptions.RequestException as e:
             # Treat network hiccups as "not ready yet" so the loop continues
+            self.last_poll_failed = True
             self.logger.warning(f"Transient error checking job {job_id} status: {e}")
             return None
 
@@ -203,6 +227,36 @@ class astrometry():
         jpg_path = tools.ensure_image_size_under_limit(self.logger, jpg_path)
         return jpg_path
 
+    def _raise_timeout(self):
+        # A timeout while nova is unreachable says nothing about the image.
+        if self.last_poll_failed:
+            raise AstrometryUnavailable("Lost contact with nova while waiting for the job")
+        raise Exception("Astrometry job took too long.")
+
+    def solve_with_retry(self, image_path):
+        """
+        Login, upload and solve, waiting and starting over while nova is unavailable.
+        Other exceptions (solve failure, rejected file, timeout) are real failures and propagate.
+        """
+        attempts = 0
+        while True:
+            try:
+                self.login_astrometry()
+            except Exception as e:
+                self.logger.warning("Astrometry login failed, retrying in %ss: %s", RETRY_DELAY, e)
+                time.sleep(RETRY_DELAY)
+                continue
+
+            attempts += 1
+            try:
+                return self.perform_astrometry_and_get_results(image_path)
+            except AstrometryUnavailable as e:
+                if attempts >= MAX_SOLVE_ATTEMPTS:
+                    raise
+                self.logger.warning("Astrometry.net unavailable (attempt %s/%s), retrying in %ss: %s",
+                                    attempts, MAX_SOLVE_ATTEMPTS, RETRY_DELAY, e)
+                time.sleep(RETRY_DELAY)
+
     def perform_astrometry_and_get_results(self, image_path):
         subid = self.upload_astrometry_file(image_path)
         time.sleep(5)
@@ -215,7 +269,7 @@ class astrometry():
                 self.logger.info(f"Astrometry Jobs found: {jobs}")
                 break
             if time.time() - start_time > 1200:
-                raise Exception("Astrometry job took too long.")
+                self._raise_timeout()
             time.sleep(5)
 
         job_id = jobs[0]
@@ -230,12 +284,15 @@ class astrometry():
                 raise Exception("Astrometry job failed.")
             else:
                 if time.time() - start_time > 1200:
-                    raise Exception("Astrometry job took too long.")
+                    self._raise_timeout()
                 self.logger.info("Job is still processing. Retrying in 10 seconds...")
                 time.sleep(10)
 
         self.logger.info(f"Fetching astrometry results for Job ID: {job_id}")
         results = self.get_job_results(job_id)
+        if "calibration" not in results:
+            # Without it the reply would show RA/Dec 0.00.
+            raise AstrometryUnavailable(f"Could not fetch the calibration of job {job_id}")
         self.logger.info("Astrometry Results collected: %s", json.dumps(results, indent=2))
 
         # Download and prepare various annotated images for upload (unchanged call sites)
